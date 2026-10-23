@@ -2,11 +2,11 @@
 # 插件名（与仓库名一致，推荐 astrbot_plugin_ 开头、小写、无空格）
 name: astrbot_plugin_repeater
 # 插件描述（插件市场卡片展示）
-desc: 群复读机：当群内连续 N 个不同的人发送相同消息时，机器人自动跟一条。支持按群开关、自定义触发人数与冷却时间，适配 NapCatQQ（OneBot v11 / aiocqhttp）。
+desc: 群复读机：当群内连续 N 个不同的人发送相同消息时，机器人自动跟一条。支持文本、小黄脸、图片/表情包复读，支持按群开关、自定义触发人数与冷却时间，适配 NapCatQQ（OneBot v11 / aiocqhttp）。
 # 作者
 author: yosers
 # 版本号
-version: 1.1.1
+version: 1.2.0
 # 仓库地址
 repo: https://github.com/yoser-s/astrbot_plugin_repeater
 # 插件展示名（可选）

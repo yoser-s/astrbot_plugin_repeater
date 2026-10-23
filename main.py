@@ -4,12 +4,13 @@
 #  - N 可通过 WebUI 配置或群内指令自定义（默认 3）。
 #  - 每个群可独立开关复读机模式（/复读机 开|关）。
 #  - 支持触发冷却时间，防止机器人刷屏。
-#  - 复读会保留 QQ 小黄脸（Face）表情。
+#  - 复读会保留 QQ 小黄脸（Face）表情，也支持图片/表情包复读。
 #
 # 说明：核心逻辑在 process_message() 中，为纯同步函数，便于本地单元测试；
 #      事件监听 / 指令处理只是薄封装。持久化数据存放于 AstrBot 的
 #      data/plugin_data/<插件名>/ 目录。
 
+import hashlib
 import json
 import re
 import threading
@@ -18,7 +19,7 @@ from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import Face, Plain
+from astrbot.api.message_components import Face, Image, Plain
 from astrbot.api.star import Context, Star, StarTools
 
 
@@ -132,12 +133,19 @@ class RepeatPlugin(Star):
         # 忽略复读机指令本身
         if text.strip() and _CMD_PATTERN.match(text.strip()):
             return
-        # 以「文本 + QQ 表情」构造内容指纹与复读用消息链，避免复读丢失小黄脸
-        content, reply_chain = self._build_content(text, event.get_messages())
-        if not content:
+        # 以「文本 + 小黄脸 + 图片/表情包」构造内容指纹与复读消息链
+        content, reply_chain = self._build_content(
+            text,
+            event.get_messages(),
+            self._raw_segments(getattr(msg, "raw_message", None)),
+        )
+        if not content or not reply_chain:
             return
         if self.process_message(group_id, sender_id, content, time.time()):
-            await event.send(MessageChain(reply_chain))
+            try:
+                await event.send(MessageChain(reply_chain))
+            except Exception as e:
+                logger.warning("复读发送失败（可能是图片/表情包链接已失效）: %s", e)
 
     # ------------------------------------------------------------------
     # 指令组：群内控制
@@ -224,22 +232,123 @@ class RepeatPlugin(Star):
     # 工具方法
     # ------------------------------------------------------------------
     @staticmethod
-    def _build_content(text: str, components) -> tuple[str, list]:
+    def _raw_segments(raw) -> list[dict]:
+        """从原始 OneBot 事件中取出消息段数组。
+
+        AstrBot 在解析消息时会直接丢弃 mface（商城表情包）段，原始事件中
+        仍保留该段，因此表情包需要从这里读取。message 不是数组时返回空
+        列表，由调用方退回解析后的组件。
+        """
+        if isinstance(raw, dict):
+            segs = raw.get("message")
+            if isinstance(segs, list):
+                return [s for s in segs if isinstance(s, dict)]
+        return []
+
+    @staticmethod
+    def _digest(*values) -> str:
+        """对若干候选值中第一个非空值取短摘要（用于图片类内容指纹）。"""
+        for v in values:
+            if v:
+                return hashlib.md5(str(v).encode("utf-8")).hexdigest()[:16]
+        return ""
+
+    @staticmethod
+    def _sticker_payload(d: dict) -> tuple[str, Image | None]:
+        """解析 mface（商城表情包）段，返回（指纹, 可发送的图片组件）。
+
+        同一表情包的稳定标识是「表情包 id + 表情 id」；没有 url 时可以参与
+        判重但无法复读，此时图片组件返回 None。
+        """
+        emoji_id = str(d.get("emoji_id") or "")
+        pkg_id = str(d.get("emoji_package_id") or "")
+        if emoji_id:
+            ident = f"{pkg_id}:{emoji_id}"
+        else:
+            ident = "mface:" + RepeatPlugin._digest(
+                d.get("file"), d.get("key"), d.get("url")
+            )
+        url = str(d.get("url") or "")
+        if not ident or not url:
+            return ident, None
+        return ident, Image(file=url, url=url)
+
+    @staticmethod
+    def _image_payload(d: dict) -> tuple[str, Image | None]:
+        """解析 image 段（普通图片 / 图片表情包），返回（指纹, 图片组件）。
+
+        指纹优先用 md5，其次文件名，最后 URL：URL 通常带时效签名，仅作兜底。
+        """
+        md5v = str(d.get("md5") or "")
+        filev = str(d.get("file") or "")
+        urlv = str(d.get("url") or "")
+        if md5v:
+            ident = "md5:" + md5v
+        elif filev and not filev.startswith("base64://"):
+            ident = "file:" + RepeatPlugin._digest(filev)
+        elif urlv:
+            ident = "url:" + RepeatPlugin._digest(urlv)
+        else:
+            return "", None
+        if not filev and not urlv:
+            return ident, None
+        return ident, Image(file=filev or urlv, url=urlv)
+
+    @staticmethod
+    def _build_content(
+        text: str, components, raw_segments: list[dict] | None = None
+    ) -> tuple[str, list]:
         """构造内容指纹（用于接龙判定）与复读用消息链。
 
-        文本沿用 message_str（与旧逻辑一致，含 @ 文本），并额外保留下 QQ
-        小黄脸（Face）表情：旧实现只用 message_str，表情既不参与判重，
-        复读时也会丢失。此处在指纹与复读消息链中都带上表情 id。
+        文本沿用 message_str（与旧逻辑一致，含 @ 文本），同时支持 QQ 小黄脸
+        （Face）、图片与表情包（image / mface）。表情与图片会写入指纹，并在
+        复读链中以对应组件原样发送。
         """
-        comps = list(components or [])
-        faces = [c for c in comps if isinstance(c, Face)]
-        key = (text or "").strip()
-        if faces:
-            key += "".join(f"[Face:{f.id}]" for f in faces)
+        text = (text or "").strip()
+        key = text
         chain: list = []
-        if (text or "").strip():
+        if text:
             chain.append(Plain(text))
-        chain.extend(Face(id=f.id) for f in faces)
+
+        segs = list(raw_segments or [])
+        if segs:
+            for seg in segs:
+                t = seg.get("type")
+                d = seg.get("data") or {}
+                if t == "face":
+                    try:
+                        fid = int(d.get("id"))
+                    except (TypeError, ValueError):
+                        continue
+                    key += f"[Face:{fid}]"
+                    chain.append(Face(id=fid))
+                elif t == "mface":
+                    ident, img = RepeatPlugin._sticker_payload(d)
+                    if ident:
+                        key += f"[Sticker:{ident}]"
+                        if img is not None:
+                            chain.append(img)
+                elif t == "image":
+                    ident, img = RepeatPlugin._image_payload(d)
+                    if ident:
+                        key += f"[Image:{ident}]"
+                        if img is not None:
+                            chain.append(img)
+            return key, chain
+
+        # 原始事件不可用（非 OneBot 平台）时，退回解析后的组件
+        for c in list(components or []):
+            if isinstance(c, Face):
+                key += f"[Face:{c.id}]"
+                chain.append(Face(id=c.id))
+            elif isinstance(c, Image):
+                ident, img = RepeatPlugin._image_payload(
+                    {"file": c.file or "", "url": c.url or ""}
+                )
+                if ident:
+                    key += f"[Image:{ident}]"
+                    if img is not None:
+                        chain.append(img)
         return key, chain
 
     def _event_group_id(self, event: AstrMessageEvent) -> str:

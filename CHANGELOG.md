@@ -3,6 +3,19 @@
 本文件记录 `astrbot_plugin_repeater` 的所有重要变更。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.0] - 2026-10-23
+
+### 新增
+
+- **表情包 / 图片复读**：接龙内容新增支持 `image` 与商城表情包 `mface`，图片类内容会参与判重并在触发时原样复读。
+- 图片指纹优先使用 md5，其次文件名，最后 URL；`mface` 使用「表情包 id + 表情 id」作为稳定标识。
+- AstrBot 解析时会丢弃 `mface` 段，插件改为从原始 OneBot 事件中读取，以兼容商城表情包。
+
+### 说明
+
+- 表情包复读依赖上报的图片链接，链接失效时发送会失败并记录警告日志；无图片链接的 `mface` 仅参与计数、无法跟图。
+- 语音、文件等其他消息类型仍不参与接龙。
+
 ## [1.1.1] - 2026-10-03
 
 ### 修复
@@ -28,5 +41,6 @@
 
 - 首个版本：当群内连续 N 个不同的人发送相同消息时，机器人自动跟一条相同消息；支持按群独立开关、自定义触发人数（默认 3）与触发冷却时间；适配 NapCatQQ（OneBot v11 / aiocqhttp）。
 
+[1.2.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.0.0...v1.1.0
