@@ -3,6 +3,13 @@
 本文件记录 `astrbot_plugin_repeater` 的所有重要变更。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.2.1] - 2026-11-12
+
+### 修复
+
+- **修复复读真实艾特消息时暴露对方 QQ 号的问题**：此前复读文本取自 `message_str`，其中艾特被拼成 ` @昵称(QQ号) ` 纯文本；现在按原始消息段重建内容，并用 `At` 组件还原为真实艾特，只显示 @昵称。
+- 复读文本改由原始 OneBot 消息段重建，避免 `message_str` 中的艾特占位文本混入；同时忽略对机器人自身的艾特，`@全体成员` 仅以纯文字显示，避免重复整群提醒。
+
 ## [1.2.0] - 2026-10-23
 
 ### 新增
@@ -41,6 +48,7 @@
 
 - 首个版本：当群内连续 N 个不同的人发送相同消息时，机器人自动跟一条相同消息；支持按群独立开关、自定义触发人数（默认 3）与触发冷却时间；适配 NapCatQQ（OneBot v11 / aiocqhttp）。
 
+[1.2.1]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.0...v1.1.1
 [1.1.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.0.0...v1.1.0

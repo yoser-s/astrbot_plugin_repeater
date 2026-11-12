@@ -4,7 +4,7 @@
 #  - N 可通过 WebUI 配置或群内指令自定义（默认 3）。
 #  - 每个群可独立开关复读机模式（/复读机 开|关）。
 #  - 支持触发冷却时间，防止机器人刷屏。
-#  - 复读会保留 QQ 小黄脸（Face）表情，也支持图片/表情包复读。
+#  - 复读会保留 QQ 小黄脸（Face）表情、真实艾特与图片/表情包。
 #
 # 说明：核心逻辑在 process_message() 中，为纯同步函数，便于本地单元测试；
 #      事件监听 / 指令处理只是薄封装。持久化数据存放于 AstrBot 的
@@ -19,7 +19,7 @@ from pathlib import Path
 
 from astrbot.api import AstrBotConfig, logger
 from astrbot.api.event import AstrMessageEvent, MessageChain, filter
-from astrbot.api.message_components import Face, Image, Plain
+from astrbot.api.message_components import At, Face, Image, Plain
 from astrbot.api.star import Context, Star, StarTools
 
 
@@ -133,11 +133,12 @@ class RepeatPlugin(Star):
         # 忽略复读机指令本身
         if text.strip() and _CMD_PATTERN.match(text.strip()):
             return
-        # 以「文本 + 小黄脸 + 图片/表情包」构造内容指纹与复读消息链
+        # 以「文本 + 艾特 + 小黄脸 + 图片/表情包」构造内容指纹与复读消息链
         content, reply_chain = self._build_content(
             text,
             event.get_messages(),
             self._raw_segments(getattr(msg, "raw_message", None)),
+            str(getattr(msg, "self_id", "") or ""),
         )
         if not content or not reply_chain:
             return
@@ -296,26 +297,50 @@ class RepeatPlugin(Star):
 
     @staticmethod
     def _build_content(
-        text: str, components, raw_segments: list[dict] | None = None
+        text: str,
+        components,
+        raw_segments: list[dict] | None = None,
+        self_id: str = "",
     ) -> tuple[str, list]:
         """构造内容指纹（用于接龙判定）与复读用消息链。
 
-        文本沿用 message_str（与旧逻辑一致，含 @ 文本），同时支持 QQ 小黄脸
-        （Face）、图片与表情包（image / mface）。表情与图片会写入指纹，并在
-        复读链中以对应组件原样发送。
+        有原始 OneBot 消息段时，按段重建文本，而不是使用 message_str：
+        message_str 会把真实艾特拼成 `` @昵称(QQ号) `` 的纯文本，直接复读
+        就会把对方 QQ 号暴露出来。这里把艾特还原为 ``At`` 组件，既能正常
+        显示 @昵称，也不会出现 QQ 号。同时支持小黄脸（Face）、图片与表情包
+        （image / mface），它们都会写入指纹并按原样复读。
         """
-        text = (text or "").strip()
-        key = text
-        chain: list = []
-        if text:
-            chain.append(Plain(text))
-
         segs = list(raw_segments or [])
         if segs:
+            # 解析后的组件里含有已解析好的艾特昵称，用于构造 At 组件
+            at_names: dict[str, str] = {}
+            for c in list(components or []):
+                if isinstance(c, At):
+                    at_names[str(c.qq)] = c.name or ""
+
+            key = ""
+            chain: list = []
             for seg in segs:
                 t = seg.get("type")
                 d = seg.get("data") or {}
-                if t == "face":
+                if t == "text":
+                    txt = str(d.get("text") or "")
+                    if txt:
+                        key += txt
+                        chain.append(Plain(txt))
+                elif t == "at":
+                    qq = str(d.get("qq") or "")
+                    if not qq or (self_id and qq == self_id):
+                        # 忽略对机器人自身的艾特，避免复读时再 @ 机器人
+                        continue
+                    if qq == "all":
+                        # 不重复 @全体成员，避免机器人整群刷提醒
+                        key += "[At:all]"
+                        chain.append(Plain("@全体成员"))
+                    else:
+                        key += f"[At:{qq}]"
+                        chain.append(At(qq=qq, name=at_names.get(qq, "")))
+                elif t == "face":
                     try:
                         fid = int(d.get("id"))
                     except (TypeError, ValueError):
@@ -337,8 +362,19 @@ class RepeatPlugin(Star):
             return key, chain
 
         # 原始事件不可用（非 OneBot 平台）时，退回解析后的组件
+        text = (text or "").strip()
+        key = text
+        chain: list = [Plain(text)] if text else []
         for c in list(components or []):
-            if isinstance(c, Face):
+            if isinstance(c, At):
+                if self_id and str(c.qq) == self_id:
+                    continue
+                key += f"[At:{c.qq}]"
+                if str(c.qq) == "all":
+                    chain.append(Plain("@全体成员"))
+                else:
+                    chain.append(At(qq=str(c.qq), name=c.name or ""))
+            elif isinstance(c, Face):
                 key += f"[Face:{c.id}]"
                 chain.append(Face(id=c.id))
             elif isinstance(c, Image):
