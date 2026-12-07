@@ -917,14 +917,14 @@ class RawMediaBehaviorTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(trigger.send_attempts), 1)
         self.assertEqual(
             [type(item) for item in trigger.sent],
-            [Plain, Face, At, Image, Plain, Image, At],
+            [Plain, Face, At, Image, Plain, Image, Plain],
         )
         self.assertEqual(trigger.sent[0].text, "开头")
         self.assertEqual(trigger.sent[2].qq, "other-user")
         self.assertEqual(trigger.sent[3].base64_data, encoded("image-a"))
         self.assertEqual(trigger.sent[4].text, "中间")
         self.assertEqual(trigger.sent[5].base64_data, encoded("image-b"))
-        self.assertEqual(trigger.sent[6].qq, "all")
+        self.assertEqual(trigger.sent[6].text, "@全体成员")
 
     async def test_parsed_only_composite_chain_matches_raw_semantics(self):
         plugin = make_plugin()
@@ -1166,8 +1166,12 @@ class RawMediaBehaviorTests(unittest.IsolatedAsyncioTestCase):
             raw_segment("mface", emoji_id="market-one", key="private-one"),
             raw_segment("at", qq="other"),
             raw_segment("face", id="33"),
-            raw_segment("image", file="raw-image", file_unique="image-unique"),
+            raw_segment(
+                "image", file="raw-image", file_unique="image-unique",
+                sub_type=2, summary="[未经确认的摘要]",
+            ),
             raw_segment("mface", emoji_id="market-two", key="private-two"),
+            raw_segment("at", qq="all"),
         )
 
         def parsed():
@@ -1197,12 +1201,18 @@ class RawMediaBehaviorTests(unittest.IsolatedAsyncioTestCase):
         payload = bot.send_group_calls[-1]
         self.assertEqual(
             [item["type"] for item in payload["message"]],
-            ["text", "mface", "at", "face", "image", "mface"],
+            ["text", "mface", "at", "face", "image", "mface", "text"],
         )
         self.assertEqual(payload["message"][0]["data"]["text"], "开始")
         self.assertEqual(
             payload["message"][1]["data"]["key"], "private-one"
         )
+        self.assertEqual(
+            set(payload["message"][4]["data"]), {"file"}
+        )
+        self.assertEqual(payload["message"][-1], {
+            "type": "text", "data": {"text": "@全体成员"},
+        })
         self.assertTrue(plugin._groups["g"].repeated_in_segment)
 
     async def test_mface_mixed_gif_fallback_requires_every_mface_url(self):
@@ -1865,6 +1875,115 @@ class RawMediaBehaviorTests(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(trigger.sent, [])
         self.assertEqual(len(bot.send_group_calls), 1)
+
+    async def test_snowluma_market_image_without_url_uses_native_mface(self):
+        for caption in (None, "[红温]"):
+            with self.subTest(caption=caption):
+                plugin = make_plugin()
+                bot = FakeDirectBot()
+                events = []
+                for sender, now in (("u1", 1), ("u2", 2)):
+                    image = Image(file="opaque-market-token")
+                    events.append(image)
+                    segments = []
+                    if caption:
+                        segments.append(raw_segment("text", text=caption))
+                    segments.append(raw_segment(
+                        "image", emoji_id="a" * 32, emoji_package_id="88",
+                        key="private-key", summary="[商城表情]",
+                    ))
+                    await deliver(
+                        plugin, "g", sender, "", now, messages=[image],
+                        raw_message=raw_event(*segments), bot=bot,
+                    )
+                self.assertTrue(all(image.convert_calls == 0 for image in events))
+                payload = bot.send_group_calls[0]["message"]
+                expected = []
+                if caption:
+                    expected.append({"type": "text", "data": {"text": caption}})
+                expected.append({
+                    "type": "mface", "data": {
+                        "emoji_id": "a" * 32, "emoji_package_id": "88",
+                        "key": "private-key", "summary": "[商城表情]",
+                    },
+                })
+                self.assertEqual(payload, expected)
+
+    async def test_snowluma_market_image_without_direct_api_keeps_image_fallback(self):
+        plugin = make_plugin()
+        url = "https://cdn.test/sticker.png"
+        bot = SimpleNamespace()
+        for sender, now in (("u1", 1), ("u2", 2)):
+            image = Image(file=url, url=url, base64_data=encoded("image"))
+            event = await deliver(
+                plugin, "g", sender, "", now, messages=[image], bot=bot,
+                raw_message=raw_event(raw_segment(
+                    "image", emoji_id="a" * 32, url=url,
+                    file="market-image-token",
+                )),
+            )
+        self.assertEqual(len(event.send_attempts), 1)
+        self.assertEqual(len(event.sent), 1)
+        self.assertIsInstance(event.sent[0], Image)
+        self.assertEqual(event.sent[0].base64_data, encoded("image"))
+
+    async def test_normal_image_and_subtype_one_sticker_have_distinct_identity(self):
+        plugin = make_plugin()
+
+        async def send(sender, now, subtype=None):
+            data = {"file": "same-token", "file_unique": "same-id"}
+            if subtype is not None:
+                data["sub_type"] = subtype
+            return await deliver(
+                plugin, "g", sender, "", now,
+                messages=[Image(file="same-token", file_unique="same-id",
+                                base64_data=encoded("same bytes"))],
+                raw_message=raw_event(raw_segment("image", **data)),
+            )
+
+        normal = await send("u1", 1)
+        crossed = await send("u2", 2, 1)
+        repeated_sticker = await send("u3", 3, 1)
+        self.assertEqual(normal.sent, [])
+        self.assertEqual(crossed.sent, [])
+        self.assertEqual(len(repeated_sticker.sent), 1)
+        self.assertIsInstance(repeated_sticker.sent[0], Image)
+
+    async def test_snowluma_subtype_one_and_raw_subtype_precedence(self):
+        async def send(raw_subtype, parsed_subtype=None):
+            plugin = make_plugin()
+            bot = FakeDirectBot()
+            event = None
+            for sender, now in (("u1", 1), ("u2", 2)):
+                image = Image(file="same", base64_data=encoded("image"))
+                if parsed_subtype is not None:
+                    image.sub_type = parsed_subtype
+                event = await deliver(
+                    plugin, "g", sender, "", now, messages=[image],
+                    raw_message=raw_event(raw_segment(
+                        "image", file="same", sub_type=raw_subtype,
+                        summary="[贴纸]",
+                    )), bot=bot,
+                )
+            payload = (
+                bot.send_group_calls[0]["message"][0]["data"]
+                if bot.send_group_calls else None
+            )
+            return payload, event
+
+        sticker, _ = await send("1")
+        self.assertEqual(sticker["sub_type"], 1)
+        self.assertEqual(sticker["summary"], "[贴纸]")
+        ordinary, event = await send(0, parsed_subtype=1)
+        self.assertIsNone(ordinary)
+        self.assertEqual(len(event.sent), 1)
+        self.assertIsInstance(event.sent[0], Image)
+        for invalid in (True, 1.0, 2, "01"):
+            with self.subTest(sub_type=invalid):
+                result, event = await send(invalid)
+                self.assertIsNone(result)
+                self.assertEqual(len(event.sent), 1)
+                self.assertIsInstance(event.sent[0], Image)
 
     async def test_market_emoji_id_is_stable_without_package_id(self):
         plugin = make_plugin()

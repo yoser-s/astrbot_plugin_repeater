@@ -347,6 +347,20 @@ class RepeatPlugin(Star):
             if isinstance(item, Image)
         ]
         self._match_parsed_images(media, parsed_images)
+        bot = getattr(event, "bot", None)
+        has_direct_channel = callable(getattr(bot, "send_group_msg", None)) or callable(
+            getattr(bot, "call_action", None)
+        )
+        for index, item in enumerate(media):
+            if (
+                has_direct_channel
+                and item.kind == "image"
+                and self._candidate_data_value(item, "emoji_id", "emojiId")
+            ):
+                item.kind = "mface"
+                for part in parts:
+                    if part.kind == "image" and part.media_index == index:
+                        part.kind = "mface"
         return self._candidate_from_parts(
             event, "raw", parts, media, raw_types, parsed_types
         )
@@ -533,7 +547,12 @@ class RepeatPlugin(Star):
             if media.kind == "image" and media.content_size is not None:
                 total_image_bytes += media.content_size
 
-        if any(media.kind == "mface" for media in candidate.media):
+        needs_direct = any(
+            media.kind == "mface"
+            or (media.kind == "image" and self._image_subtype(media) == 1)
+            for media in candidate.media
+        )
+        if needs_direct:
             bot = getattr(event, "bot", None)
             if callable(getattr(bot, "send_group_msg", None)):
                 candidate.channel = "send_group_msg"
@@ -543,11 +562,13 @@ class RepeatPlugin(Star):
                 mfaces = [
                     media for media in candidate.media if media.kind == "mface"
                 ]
-                if not all(self._set_mface_gif_outbound(media) for media in mfaces):
+                if mfaces and not all(
+                    self._set_mface_gif_outbound(media) for media in mfaces
+                ):
                     candidate.strategy = "missing-mface-channel"
                     candidate.reason = "missing-channel"
                     return None
-                candidate.channel = "event-gif"
+                candidate.channel = "event-gif" if mfaces else "event"
 
         identity_parts = self._normalized_chain_parts(candidate)
         serialized = json.dumps(
@@ -858,11 +879,12 @@ class RepeatPlugin(Star):
         for part in cls._normalized_output_parts(candidate):
             if part.kind in ("image", "mface"):
                 media = candidate.media[part.media_index]
-                kind = (
-                    "market"
-                    if media.strategy.startswith("market-")
-                    else part.kind
-                )
+                if media.strategy.startswith("market-"):
+                    kind = "market"
+                elif part.kind == "image" and cls._image_subtype(media) == 1:
+                    kind = "sticker-image"
+                else:
+                    kind = part.kind
                 identity.append(_ChainPart(kind, media.fingerprint or ""))
             else:
                 identity.append(_ChainPart(part.kind, part.value))
@@ -889,6 +911,19 @@ class RepeatPlugin(Star):
             if value:
                 return value
         return ""
+
+    @classmethod
+    def _image_subtype(cls, media):
+        for source in (media.data, media.component):
+            for key in ("sub_type", "subType"):
+                value = cls._value_of(source, key)
+                if value is not None:
+                    if type(value) is int and value == 1:
+                        return 1
+                    if isinstance(value, str) and value == "1":
+                        return 1
+                    return None
+        return None
 
     @staticmethod
     def _clean_value(value) -> str:
@@ -1144,7 +1179,10 @@ class RepeatPlugin(Star):
             elif part.kind == "face":
                 chain.append(Face(id=int(part.value)))
             elif part.kind == "at":
-                chain.append(At(qq=part.value))
+                if part.value == "all":
+                    chain.append(Plain("@全体成员"))
+                else:
+                    chain.append(At(qq=part.value))
             elif part.kind == "image":
                 chain.append(materialized[part.media_index])
             elif part.kind == "mface":
@@ -1160,10 +1198,19 @@ class RepeatPlugin(Star):
             elif part.kind == "face":
                 data = {"id": part.value}
             elif part.kind == "at":
+                if part.value == "all":
+                    message.append({"type": "text", "data": {"text": "@全体成员"}})
+                    continue
                 data = {"qq": part.value}
             elif part.kind == "image":
                 image = materialized[part.media_index]
                 data = {"file": cls._clean_value(getattr(image, "file", None))}
+                media = candidate.media[part.media_index]
+                if cls._image_subtype(media) == 1:
+                    data["sub_type"] = 1
+                    summary = cls._candidate_data_value(media, "summary")
+                    if summary:
+                        data["summary"] = summary
             else:
                 data = cls._mface_data(candidate.media[part.media_index])
             message.append({"type": part.kind, "data": data})
