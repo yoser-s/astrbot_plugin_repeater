@@ -4,6 +4,14 @@
     "type": "bool",
     "default": true
   },
+  "command_permission": {
+    "description": "群内复读机子指令的最低使用权限",
+    "type": "string",
+    "default": "admin",
+    "options": ["member", "admin", "owner", "bot_owner"],
+    "labels": ["群成员", "群管理员", "群主", "BOT主人"],
+    "hint": "权限从低到高：群成员、群管理员、群主、BOT主人"
+  },
   "threshold": {
     "description": "触发复读所需的不同人数",
     "type": "int",
@@ -15,5 +23,11 @@
     "type": "int",
     "default": 0,
     "hint": "每次触发后机器人冷却 N 秒再响应，0 表示无冷却"
+  },
+  "media_diagnostics": {
+    "description": "是否在 Info 日志中输出脱敏媒体诊断",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后可用 [repeater.media] 排查图片计数与发送；日志不含消息正文、媒体地址或标识原文"
   }
 }

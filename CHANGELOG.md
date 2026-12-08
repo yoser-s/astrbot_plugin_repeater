@@ -3,6 +3,39 @@
 本文件记录 `astrbot_plugin_repeater` 的所有重要变更。
 版本号遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.3.0] - 2026-12-08
+
+### 新增
+
+- 支持按原顺序复读文本、Face、@、多张图片和商城动画表情组成的复合消息；同一连续内容仅在发送成功后提交复读状态。
+- 增加可配置子指令权限及默认关闭的脱敏媒体诊断。
+
+### 修复
+
+- 修复冷却期错误累计发送者、发送失败仍提交状态，以及旧版图片表情在 SnowLuma 上被当作普通图片发送的问题。
+- SnowLuma `image` 商城表情通过 OneBot 原生 `mface` 段发送；显式贴纸子类型保留 `sub_type=1` 和摘要。
+- 修复 `/复读机 阈值|冷却` 传入非数字（如 `abc`、`-1`、`1.5`）时抛出 `TypeError` 的问题，现在返回用法提示（AstrBot 对有默认值的参数只做数字判断，非数字会原样传成字符串）。
+- 修复旧状态迁移在不支持硬链接的文件系统上永远失败、导致设置始终不落盘的问题：`os.link` 不可用时退回独占创建（仍不覆盖已有官方文件）。
+- 修复 `/复读机 状态` 现在会提示「状态文件异常已停止自动保存」或「旧状态迁移未完成」，避免设置看似生效实则未持久化。
+- 修复商城表情判重只看 `emoji_id` 的问题：不同表情包可能撞同一个 `emoji_id`，现在同时存在 `emoji_package_id` 时一并纳入指纹（与 1.2.0 更新日志描述的行为一致）。
+- 修复图片体积限制要等整张下载完才生效的问题：远程图片先读 `Content-Length`，超限直接跳过；媒体解析与体积预检都加了超时，避免下载卡死拖住整个复读流程。
+- 原生消息段（商城表情 / 贴纸）发送失败时不再整条丢弃：能取到 GIF 链接就退回事件发送，取不到则记录警告并保留重试。
+- 读取 `state.json` 时冷却时间与指令范围对齐（0~3600 秒），手改状态文件写入超大冷却不会再把复读永久静默。
+
+### 变更
+
+- 群状态采用 AstrBot 官方插件数据目录；仅在官方状态文件缺失时从有限旧路径只读迁移，旧文件保留。
+
+### 升级须知（行为变化）
+
+- 子指令默认权限为 `command_permission: admin`（群管理员、群主、BOT 主人可用，普通群成员不可用）。如需更严可在 WebUI 插件配置里改成 `owner` / `bot_owner`，需要放开给所有人则改成 `member`。
+- 消息中出现 `Record` / `Video` / `File` / `JSON` 等未知段时，整条消息不再参与接龙（旧版只忽略该段、文本仍计数）。
+- 旧 `data/astrbot_plugin_repeater/state.json` 会在首次启动时只读迁移到 `data/plugin_data/astrbot_plugin_repeater/state.json`，旧文件保留不删。
+
+### 致谢
+
+- 感谢 [@shangzhimingge](https://github.com/shangzhimingge) 提交的 [PR #1](https://github.com/yoser-s/astrbot_plugin_repeater/pull/1)：官方数据目录状态迁移、子指令权限分级、商城表情/贴纸原生发送与 SnowLuma 适配均基于该 PR 合并；本版本在此基础上补充了参数类型校验、硬链接兜底、状态异常提示、表情包指纹、远程图片体积预检与发送降级等修复。
+
 ## [1.2.1] - 2026-11-12
 
 ### 修复
@@ -48,6 +81,7 @@
 
 - 首个版本：当群内连续 N 个不同的人发送相同消息时，机器人自动跟一条相同消息；支持按群独立开关、自定义触发人数（默认 3）与触发冷却时间；适配 NapCatQQ（OneBot v11 / aiocqhttp）。
 
+[1.3.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.2.1...v1.3.0
 [1.2.1]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.2.0...v1.2.1
 [1.2.0]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.1...v1.2.0
 [1.1.1]: https://github.com/yoser-s/astrbot_plugin_repeater/compare/v1.1.0...v1.1.1
